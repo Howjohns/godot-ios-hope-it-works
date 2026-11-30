@@ -2,64 +2,77 @@ name: Build Native Godot 4 iOS Editor
 
 on:
   workflow_dispatch:
-    inputs:
-      godot_version:
-        description: "Godot release tag (e.g., 4.6.1-stable or 4.5.1-stable)"
-        required: true
-        default: "4.6.1-stable"
-        type: string
-
-env:
-  HOMEBREW_NO_AUTO_UPDATE: 1
 
 jobs:
   compile-godot-ios-editor:
-    runs-on: macos-14
-    timeout-minutes: 45
+    runs-on: macos-15
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16
+        run: |
+          if [ -d "/Applications/Xcode_16.2.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
+          elif [ -d "/Applications/Xcode_16.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_16.app/Contents/Developer
+          fi
+          xcodebuild -version
+
       - name: Install SCons
-        run: brew install scons
-
-      - name: Clone Godot ${{ github.event.inputs.godot_version }} Source
         run: |
-          git clone --depth 1 --branch "${{ github.event.inputs.godot_version }}" https://github.com
-          cd godot
-          ./misc/scripts/install_vulkan_sdk_macos.py
+          python3 -m pip install --upgrade pip
+          python3 -m pip install scons
 
-      - name: Compile Godot iOS Editor (ARM64)
+      - name: Clone Godot Engine
         run: |
-          cd godot
-          scons platform=ios target=editor arch=arm64 generate_bundle=yes -j$(sysctl -n hw.ncpu)
+          git clone --depth 1 https://github.com/godotengine/godot.git godot-src
 
-      - name: Build Unsigned Xcode Archive
+      - name: Compile Godot iOS Editor (arm64)
+        working-directory: godot-src
         run: |
-          cd godot/bin
-          mkdir -p editor_xcode
-          unzip -q godot.ios.editor.arm64.zip -d editor_xcode
-          xcodebuild archive \
-            -project editor_xcode/godot_ios.xcodeproj \
-            -scheme "godot_ios" \
-            -archivePath editor_xcode/GodotEditor.xcarchive \
-            -configuration Release \
-            CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="" \
-            PROVISIONING_PROFILE_SPECIFIER="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            | xcpretty
+          scons platform=ios target=editor arch=arm64 ios_simulator=no generate_bundle=no -j$(sysctl -n hw.ncpu)
 
-      - name: Package TrollStore IPA
+      - name: Create App Bundle & Package Unsigned IPA
+        working-directory: godot-src
         run: |
-          cd godot/bin/editor_xcode
-          mkdir -p Payload
-          cp -R GodotEditor.xcarchive/Products/Applications/*.app Payload/
-          zip -qr "GodotEditor-${{ github.event.inputs.godot_version }}.ipa" Payload
-          mv "GodotEditor-${{ github.event.inputs.godot_version }}.ipa" ../../../
+          mkdir -p Payload/godot.ios.editor.arm64.app
+          cp bin/godot.ios.editor.arm64 Payload/godot.ios.editor.arm64.app/godot.ios.editor.arm64
+          chmod +x Payload/godot.ios.editor.arm64.app/godot.ios.editor.arm64
 
-      - name: Upload Godot Editor IPA
+          cat << 'EOF' > Payload/godot.ios.editor.arm64.app/Info.plist
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key>
+            <string>godot.ios.editor.arm64</string>
+            <key>CFBundleIdentifier</key>
+            <string>org.godotengine.editor.ios</string>
+            <key>CFBundleName</key>
+            <string>Godot</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>4.0</string>
+            <key>CFBundleVersion</key>
+            <string>1</string>
+            <key>LSRequiresIPhoneOS</key>
+            <true/>
+            <key>UISupportedInterfaceOrientations</key>
+            <array>
+              <string>UIInterfaceOrientationLandscapeLeft</string>
+              <string>UIInterfaceOrientationLandscapeRight</string>
+            </array>
+          </dict>
+          </plist>
+          EOF
+
+          zip -r ../Godot-iOS-Editor-arm64.ipa Payload
+
+      - name: Upload Unsigned IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GodotEditor-iOS-IPA
-          path: GodotEditor-${{ github.event.inputs.godot_version }}.ipa
-          retention-days: 30
+          name: Godot-iOS-Editor-arm64-IPA
+          path: Godot-iOS-Editor-arm64.ipa
