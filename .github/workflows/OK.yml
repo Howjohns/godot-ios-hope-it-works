@@ -1,0 +1,20 @@
+name: Build Godot iOS Editor
+on: [workflow_dispatch]
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SCons
+        run: brew install scons
+      - name: Build Editor
+        run: scons platform=ios target=editor arch=arm64 generate_bundle=yes
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -r bin/godot_ios.app Payload/Godot.app
+          zip -r GodotEditor.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GodotEditor-IPA
+          path: GodotEditor.ipa
