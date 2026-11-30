@@ -1,0 +1,81 @@
+name: Build Godot iOS Editor (Backup + Cached)
+
+on:
+  workflow_dispatch:
+
+env:
+  SCONS_CACHE: ${{ github.workspace }}/.scons_cache
+  SCONS_CACHE_LIMIT: 5000
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Install Dependencies
+        run: brew install scons
+
+      - name: Clone Godot Source
+        run: |
+          if [ ! -d "godot" ]; then
+            git clone https://github.com --depth=1
+          fi
+
+      - name: Install MoltenVK SDK
+        working-directory: godot
+        run: python3 ./misc/scripts/install_vulkan_sdk_macos.py || true
+
+      - name: Restore SCons Build Cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: godot-ios-editor-${{ hashFiles('godot/version.py') }}
+          restore-keys: |
+            godot-ios-editor-
+
+      - name: Compile Godot iOS Editor
+        working-directory: godot
+        run: |
+          scons platform=ios target=editor arch=arm64 debug_symbols=no -j$(sysctl -n hw.ncpu)
+
+      - name: Inspect Built Binaries
+        working-directory: godot
+        run: ls -lh bin/
+
+      - name: Package Unsigned IPA
+        working-directory: godot
+        run: |
+          mkdir -p build/Payload
+          
+          # Find the compiled editor static library and place it where Xcode expects it
+          EDITOR_LIB=$(find bin -name "libgodot.ios.editor*.a" | head -n 1)
+          echo "Found compiled library: $EDITOR_LIB"
+          
+          mkdir -p misc/dist/ios_xcode/libgodot.ios.release.xcframework/ios-arm64
+          cp "$EDITOR_LIB" misc/dist/ios_xcode/libgodot.ios.release.xcframework/ios-arm64/libgodot.a
+          
+          # Create an empty dummy data.pck if Xcode project requires it, or remove reference
+          touch misc/dist/ios_xcode/data.pck
+          
+          xcodebuild -project misc/dist/ios_xcode/godot_ios.xcodeproj \
+            -scheme godot_ios \
+            -configuration Release \
+            -sdk iphoneos \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            CONFIGURATION_BUILD_DIR=$PWD/build/Payload \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+            
+          # Remove empty dummy data.pck from the built .app so Godot boots into Project Manager
+          rm -f build/Payload/*.app/data.pck
+          
+          cd build
+          zip -r ../GodotEditor-unsigned.ipa Payload
+
+      - name: Upload Unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: GodotEditor-unsigned
+          path: godot/GodotEditor-unsigned.ipa
