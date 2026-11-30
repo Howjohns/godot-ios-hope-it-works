@@ -1,0 +1,65 @@
+name: Build Native Godot 4 iOS Editor
+
+on:
+  workflow_dispatch:
+    inputs:
+      godot_version:
+        description: "Godot release tag (e.g., 4.6.1-stable or 4.5.1-stable)"
+        required: true
+        default: "4.6.1-stable"
+        type: string
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+
+jobs:
+  compile-godot-ios-editor:
+    runs-on: macos-14
+    timeout-minutes: 45
+
+    steps:
+      - name: Install SCons
+        run: brew install scons
+
+      - name: Clone Godot ${{ github.event.inputs.godot_version }} Source
+        run: |
+          git clone --depth 1 --branch "${{ github.event.inputs.godot_version }}" https://github.com
+          cd godot
+          ./misc/scripts/install_vulkan_sdk_macos.py
+
+      - name: Compile Godot iOS Editor (ARM64)
+        run: |
+          cd godot
+          scons platform=ios target=editor arch=arm64 generate_bundle=yes -j$(sysctl -n hw.ncpu)
+
+      - name: Build Unsigned Xcode Archive
+        run: |
+          cd godot/bin
+          mkdir -p editor_xcode
+          unzip -q godot.ios.editor.arm64.zip -d editor_xcode
+          xcodebuild archive \
+            -project editor_xcode/godot_ios.xcodeproj \
+            -scheme "godot_ios" \
+            -archivePath editor_xcode/GodotEditor.xcarchive \
+            -configuration Release \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            | xcpretty
+
+      - name: Package TrollStore IPA
+        run: |
+          cd godot/bin/editor_xcode
+          mkdir -p Payload
+          cp -R GodotEditor.xcarchive/Products/Applications/*.app Payload/
+          zip -qr "GodotEditor-${{ github.event.inputs.godot_version }}.ipa" Payload
+          mv "GodotEditor-${{ github.event.inputs.godot_version }}.ipa" ../../../
+
+      - name: Upload Godot Editor IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: GodotEditor-iOS-IPA
+          path: GodotEditor-${{ github.event.inputs.godot_version }}.ipa
+          retention-days: 30
